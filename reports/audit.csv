@@ -1,0 +1,11 @@
+metric,value
+freq_rows,678013
+sev_rows,26639
+duplicate_idpol_in_freq,0
+unmatched_freq_policies,653069
+severity_ids_not_in_freq,6
+nonpositive_claim_amount,0
+claimnb_mismatch_policies,9117
+policy_rows,678013
+nonpositive_exposure,0
+exposure_gt_one,1224

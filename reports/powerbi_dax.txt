@@ -1,0 +1,9 @@
+Power BI measures (load reports/segment_summary.csv first):
+
+Observed Rate = DIVIDE(SUM(segment_summary[loss]), SUM(segment_summary[exposure]))
+GLM Rate = DIVIDE(SUM(segment_summary[glm_pred]), SUM(segment_summary[exposure]))
+XGB Rate = DIVIDE(SUM(segment_summary[xgb_pred]), SUM(segment_summary[exposure]))
+Model Difference % = DIVIDE([XGB Rate] - [GLM Rate], [GLM Rate])
+
+Chart label: "Model difference (test split) - not a filed or approved rate change."
+Filter one segment_type per visual: Area, Region, or VehAgeBand.

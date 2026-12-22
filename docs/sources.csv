@@ -1,0 +1,3 @@
+provider,url,release,retrieved,filename,one_row,units,key,licence,transformations
+OpenML,https://www.openml.org/d/41214,freMTPL2freq,2026-12-22,data/raw/freq.csv,one policy,,IDpol,CC-BY-4.0,"678,013 rows; duplicate IDpol checked=0; exposure>1 count=1224; non-positive exposure=0"
+OpenML,https://www.openml.org/d/41215,freMTPL2sev,2026-12-22,data/raw/sev.csv,one claim,ClaimAmount EUR,IDpol,CC-BY-4.0,"26,639 rows; positive ClaimAmount rows aggregated per IDpol; 6 IDs not in freq quarantined; 9,117 policies where ClaimNb != positive severity rows"
