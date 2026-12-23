@@ -1,165 +1,33 @@
-# Motor Pure Premium
+# Estimating claim costs for French motor insurance
 
-Pricing study on French motor liability policies using OpenML datasets `freMTPL2freq` (41214) and `freMTPL2sev` (41215). Compares a transparent frequency–severity GLM against a Tweedie boosted-tree (XGBoost) challenger on the same unseen policies, with audit checks, double-lift deciles, and calibration review.
+On 101,702 held-out policies, the insurer paid **€7.43 million** in claims. A frequency–severity model predicted €9.36 million. XGBoost came closer at €8.39 million, but still overshot the total by nearly €1 million.
 
-## Business question
+I kept the frequency–severity GLM as the pricing benchmark. XGBoost improved the aggregate estimate, yet its validation deviance was only 0.14% lower. Before using either model to set premiums, I would check whether the gap between predicted and paid losses persists in a later policy year.
 
-Can a new model improve the pure-premium estimate over a transparent frequency–severity GLM, and is any difference credible enough for a pricing analyst to use?
+[Pricing note](reports/pricing_note.pdf) · [Model specification](docs/decisions.md) · [Reproduction guide](docs/reproduction.md)
 
-Target: pure premium per vehicle-year before expenses, profit, tax, or regulatory adjustments.
+## How the models compare
 
-## Data
+Pure premium is expected claim cost per vehicle-year, before expenses, profit and taxes. The test portfolio recorded €137.77 per vehicle-year, compared with €176.56 in training. That difference matters when interpreting the scores.
 
-| Source | OpenML ID | Grain | Key | Rows |
-|---|---:|---|---|---:|
-| `freMTPL2freq` | 41214 | One motor insurance policy | `IDpol` | 678,013 |
-| `freMTPL2sev` | 41215 | One individual claim payment | `IDpol` | 26,639 |
+| Model | Validation deviance | Test deviance | Predicted cost per vehicle-year on test | Test observed / predicted |
+| --- | ---: | ---: | ---: | ---: |
+| Training average | 131.35 | 117.16 | €176.56 | 0.7803 |
+| Poisson × Gamma GLM | 126.12 | 111.66 | €173.62 | 0.7935 |
+| Tweedie XGBoost | 125.94 | 111.14 | €155.64 | 0.8852 |
 
-Raw files are saved under `data/raw/` and excluded from Git by `.gitignore`.
+Lower deviance indicates a better fit. A ratio below one means the model predicted more than the portfolio paid. The [score table](reports/model_scores_combined.csv) includes both versions of each model.
 
-## Data audit highlights
+## Where the models disagree
 
-- Duplicate `IDpol` in `freq`: **0**
-- Policy rows after claim aggregation and left join: **678,013**
-- Total exposure: **358,499.4 vehicle-years**
-- Positive paid claims modeled (`paid_n`): **26,444**
-- Total paid loss: **59,909,220**
-- Severity IDs not in `freq` (quarantined): **6**
-- Policies where `ClaimNb` != positive severity count: **9,117**
-- Non-positive exposure rows: **0**
-- Policies with `Exposure > 1`: **1,224** (kept in base run)
+![Observed costs and model estimates across ten groups ranked by the ratio of XGBoost to GLM predictions](reports/model_comparison.png)
 
-Full audit: `reports/audit.csv`
+Each group contains about 5,393 vehicle-years of exposure. At the left, XGBoost was closer to the observed cost of €219.44. At the right, XGBoost predicted €288.01 against €194.74 observed, and the GLM was closer. The two models disagree most at the ends, but neither consistently gets both ends right.
 
-## Method
+## Why the claim count matters
 
-1. Aggregate positive `ClaimAmount` rows per `IDpol` in SQL, then left join to `freq` so exposure is never duplicated.
-2. Define a paid claim as `ClaimAmount > 0`; model `paid_n` consistently in frequency and severity. Keep `ClaimNb` for audit.
-3. Split unique `IDpol` values with seed 42 into 70% / 15% / 15%:
-   - Train: **474,609**
-   - Validation: **101,702**
-   - Test: **101,702**
-4. Fit three candidates:
-   - **Baseline:** training loss / training exposure = **176.5648** per vehicle-year
-   - **GLM:** Poisson frequency (`paid_n ~ VehAge + BonusMalus + Area + offset(log(Exposure))`) × Gamma severity (`I(loss / paid_n) ~ VehAge + BonusMalus + Area`, weights = `paid_n`)
-   - **Challenger:** XGBoost Tweedie (`tweedie_variance_power = 1.5`, `eta = 0.05`, `max_depth = 3`, seed 42, early stopping on validation)
-5. Freeze model choice on validation before opening the test split.
+The [policy file](https://www.openml.org/d/41214) and [payment file](https://www.openml.org/d/41215) disagree on claim counts for 9,117 policies. To keep the frequency and severity calculations consistent, I counted positive payment records and used the reported claim count as an audit check.
 
-## Results (v1 — selected)
+Aggregating payments before the SQL join kept each policy's exposure in the denominator once. The resulting book contains 678,013 policies, 358,499 vehicle-years and 26,444 paid claims.
 
-Metrics: `obs/pred = sum(loss) / sum(Exposure * prediction)` (closer to 1 is better calibrated in aggregate); exposure-weighted Tweedie deviance (lower is better).
-
-### Validation
-
-| Model | obs/pred | Weighted deviance |
-|---|---:|---:|
-| baseline | 0.8631 | 131.3476 |
-| **GLM (selected)** | 0.8682 | **126.1176** |
-| XGBoost | 0.9762 | 125.9431 |
-
-### Test (opened after model choice was frozen)
-
-| Model | obs/pred | Weighted deviance |
-|---|---:|---:|
-| baseline | 0.7803 | 117.1614 |
-| **GLM (selected)** | 0.7935 | **111.6610** |
-| XGBoost | 0.8852 | 111.1393 |
-
-### Rejected extension (v2)
-
-A richer feature set adding `VehAgeBand`, `DrivAgeBand`, `Region`, and `log1p(Density)` was tested and rejected:
-
-- Validation deviance worsened vs baseline and v1 (`glm_v2` 132.4953; `xgboost_v2` 132.1761 vs baseline 131.3476 and v1 126.1176).
-- Although `glm_v2` scored lower on test deviance (108.3285), selecting it after failing validation would be test-set leakage.
-- v2 artifacts are archived (`*_v2.*`) as a documented negative result; v1 remains the selected model.
-
-## Calibration and double-lift checks (v1 test)
-
-- Decile 1 (lowest XGBoost/GLM): observed **219.44**, GLM **392.49**, XGBoost **177.51**.
-- Decile 10 (highest XGBoost/GLM): observed **194.74**, GLM **144.95**, XGBoost **288.01**.
-- Vehicle-age band `20+` is sparse (exposure **804.3**; observed rate **45.56**).
-
-Full tables: `reports/double_lift_v1.csv`, `reports/calibration_by_age_v1.csv`, `reports/double_lift_v1.png`.
-
-## Recommendation and limitations
-
-- Retain the transparent frequency–severity GLM as the credible pricing baseline.
-- The XGBoost challenger adds only a marginal deviance gain and shows unstable calibration in sparse extremes.
-- All models overpredict in aggregate on the test split because test observed pure premium (~137.8) is lower than the training baseline (176.5648).
-- A random split does not establish future stability; further validation (time-based split, regularized challenger, larger sample) is required before production use.
-- Power BI segment comparison is labeled **"Model difference (test split) — not a filed or approved rate change."**
-
-## Repository structure
-
-```text
-motor-pure-premium/
-├── README.md
-├── requirements.txt
-├── renv.lock
-├── docs/
-│   ├── decisions.md
-│   └── sources.csv
-├── data/                 # git-ignored
-│   ├── raw/
-│   └── processed/
-├── src/
-│   ├── 01_fetch.py
-│   ├── 02_policy.sql
-│   ├── 02_build_policy.py
-│   ├── 03_fit.R
-│   ├── 04_score.R
-│   ├── 03_fit_v2.R
-│   ├── 04_score_v2.R
-│   ├── 05_report.py
-│   └── 06_segment_chart.py
-├── tests/
-│   ├── check_example.py
-│   └── test_split.py
-├── reports/
-│   ├── audit.csv
-│   ├── vehicle_age_summary.csv
-│   ├── model_scores.csv (+_v1, _v2, _combined)
-│   ├── double_lift.csv/png (+_v1, _v2)
-│   ├── calibration_by_age.csv (+_v1, _v2)
-│   ├── xgb_grid_validation_v2.csv
-│   ├── segment_summary.csv
-│   ├── powerbi_dax.txt
-│   ├── powerbi_screenshot.png
-│   └── pricing_note.pdf / pricing_note.md
-└── model/
-    └── (git-ignored: fitted_models.rds, _v1, _v2; regenerate with R scripts)
-
-## Reproduce
-
-Requires Python 3.14+ and R 4.5+.
-
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install -r requirements.txt
-
-python tests/check_example.py
-python src/01_fetch.py
-python src/02_build_policy.py
-python tests/test_split.py
-
-Rscript src/03_fit.R
-Rscript src/04_score.R
-# Attempted extension (optional, archived as rejected):
-Rscript src/03_fit_v2.R
-Rscript src/04_score_v2.R
-
-python src/05_report.py
-python src/06_segment_chart.py
-
-```
-
-For R dependencies, restore with `Rscript -e 'renv::restore()'`.
-
-## Key deliverables
-
-- `reports/pricing_note.pdf` — pricing recommendation, audit, model comparison, calibration, rejected v2 appendix, reproducibility notes.
-- `reports/audit.csv` — reconciliation counts.
-- `reports/model_scores_combined.csv` — v1 vs v2 validation/test scores.
-- `reports/double_lift_v1.png` — decile calibration plot.
-- `reports/segment_summary.csv` + `reports/powerbi_dax.txt` — Power BI segment export and DAX measures.
+[Data audit](reports/audit.csv) · [Vehicle-age analysis](reports/vehicle_age.png) · [Segment totals](reports/segment_summary.csv) · [Power BI measures](reports/powerbi_dax.txt)

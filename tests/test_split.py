@@ -1,4 +1,4 @@
-"""Acceptance checks: no policy ID crosses splits; exposure is conserved."""
+"""Check that the saved split assigns every policy to exactly one partition."""
 import pandas as pd
 
 policy = pd.read_csv("data/processed/policy.csv")

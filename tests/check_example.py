@@ -1,4 +1,4 @@
-"""Each tuple is a policy-year exposure and its list of claim payments."""
+"""Synthetic regression check for exposure duplication after a claim join."""
 from math import isclose
 book = [(0.5, [200,300]), (1.0, [])]
 exposure = sum(t for t, payments in book)

@@ -1,124 +1,48 @@
-# Decision log
+# Model design and selection
 
-Project: motor-pure-premium
-Last updated: 2026-12-22
-Data: OpenML 41214 (freMTPL2freq), OpenML 41215 (freMTPL2sev)
+## A consistent definition of a claim
 
-## 1. Data preparation and audit
+The two [OpenML files](sources.csv) contain 678,013 policy records and 26,639 payment records. Policy IDs are unique in the policy file. Six distinct IDs in the payment file have no matching policy. The left join excludes those payments because there is no corresponding exposure.
 
-### 1.1 Aggregate claims before joining to policies
-- Question: how to combine freq and sev without duplicating Exposure?
-- Decision: aggregate positive ClaimAmount rows per IDpol in SQL
-  (`src/02_policy.sql`), then LEFT JOIN to freq.
-- Evidence: freq rows = 678,013; sev rows = 26,639; duplicate IDpol in freq = 0;
-  policy rows after join = 678,013.
-- Reason: avoid exposure duplication (hand example: 500 / 1.5 = 333.33 vs
-  500 / 2.0 = 250.00 when exposure is repeated).
-- Audit findings: 6 severity IDs not in freq (quarantined); 9,117 policies where
-  ClaimNb != count of positive severity rows; 0 non-positive ClaimAmount;
-  0 non-positive Exposure; 1,224 policies with Exposure > 1 (kept in base run,
-  documented for sensitivity).
-- Totals: exposure 358,499.4 vehicle-years; paid_n 26,444; paid loss 59,909,220;
-  overall cost per vehicle-year 167.11 (all policies).
+Reported claim counts sum to 36,102. The matched positive payments total 26,444 records, and the counts differ on 9,117 policies. The files alone do not explain why. For a paid-loss target, the frequency count must refer to the same events that enter the severity denominator. I used positive payment records for both and retained `ClaimNb` for reconciliation.
 
-### 1.2 Model paid claims (paid_n), keep ClaimNb for audit
-- Decision: paid claim = ClaimAmount > 0; model paid_n consistently in frequency
-  and severity; keep ClaimNb only for audit.
-- Evidence: ClaimNb total 36,102 vs paid_n total 26,444.
-- Reason: dossier instruction; document discrepancy before modelling.
+The [SQL query](../src/02_policy.sql) sums payments by policy before joining. A policy with two payments contributes its exposure once. All 678,013 policies remain, including 653,069 without a payment record. None had nonpositive exposure. I kept the 1,224 exposures above one year at their recorded values.
 
-### 1.3 Seeded 70/15/15 split by unique policy ID
-- Decision: shuffle unique IDpol with seed 42; train 474,609; valid 101,702;
-  test 101,702.
-- Test: `tests/test_split.py` confirms no IDpol crosses splits.
-- Remaining uncertainty: random split cannot establish future stability; test
-  observed pure premium (~137.8) is below train baseline (176.5648), so all
-  models overpredict in aggregate on test.
+The [vehicle-age totals](../reports/vehicle_age_summary.csv) give €59,909,216.50 in paid losses over 358,499.45 vehicle-years, or €167.11 per vehicle-year. This is the full portfolio average. The benchmark uses training policies only.
 
-## 2. Model v1 (selected)
+## Specification
 
-### 2.1 Design
-- Baseline: training loss / training exposure = 176.5648 per vehicle-year for
-  every policy.
-- Frequency GLM: Poisson log link; paid_n ~ VehAge + BonusMalus + Area +
-  offset(log(Exposure)).
-- Severity GLM: Gamma log link; I(loss/paid_n) ~ VehAge + BonusMalus + Area;
-  weights = paid_n; on policies with paid_n > 0.
-- XGBoost challenger: objective reg:tweedie; tweedie_variance_power 1.5;
-  eta 0.05; max_depth 3; seed 42; early stopping on validation.
-- Validation used for early stopping; model family choice frozen before opening
-  test.
+I sorted unique policy IDs before shuffling with seed 42. The same split was used throughout. The original run produced the following totals, rounded independently.
 
-### 2.2 Results (obs/pred = sum(loss) / sum(Exposure * prediction); lower deviance better)
-Validation:
-- baseline: 0.8631, dev 131.3476
-- GLM: 0.8682, dev 126.1176
-- XGBoost: 0.9762, dev 125.9431
-Test:
-- baseline: 0.7803, dev 117.1614
-- GLM: 0.7935, dev 111.6610
-- XGBoost: 0.8852, dev 111.1393
+| Partition | Policies | Vehicle-years | Paid claims | Paid loss | Loss per vehicle-year |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Training | 474,609 | 250,907.8 | 18,570 | €44,301,485.50 | €176.56 |
+| Validation | 101,702 | 53,663.2 | 3,910 | €8,177,965.70 | €152.39 |
+| Test | 101,702 | 53,928.5 | 3,964 | €7,429,765.30 | €137.77 |
 
-### 2.3 Findings
-- Both models beat the constant baseline clearly.
-- GLM captures most of the gain over baseline.
-- XGBoost adds only marginal deviance gain over GLM (0.17 validation, 0.52 test).
-- All test obs/pred < 1 because test observed loss rate is lower than training.
-- Sparse extremes and 20+ age band (exposure 804) show unstable calibration:
-  decile 1 GLM 392.5 vs observed 219.4 (XGB 177.5); decile 10 XGB 288.0 vs
-  observed 194.7 (GLM 145.0); age 20+ observed 45.6, GLM 163.2, XGB 90.9.
+The original GLM and XGBoost specifications both used vehicle age, bonus–malus and area.
 
-### 2.4 Decision
-Retain the transparent frequency-severity GLM as the credible pricing baseline.
-Do not adopt the challenger without further validation (time-based split,
-regularization, larger sample).
+- **Frequency.** A Poisson GLM with a log link and log exposure offset estimates the number of paid claims. For an annual prediction, exposure is set to one vehicle-year.
+- **Severity.** A Gamma GLM with a log link estimates loss per paid claim on policies with a payment. Weighting by the paid count gives greater weight to averages based on more claims.
+- **Pure premium.** Multiplying annual frequency by severity gives a cost per vehicle-year. Multiplying that rate by actual exposure gives predicted policy loss.
+- **XGBoost.** The response is loss divided by exposure, with exposure as the weight. The Tweedie power is 1.5, the learning rate is 0.05 and maximum depth is three. The fit allowed up to 500 rounds and stopped after 20 rounds without validation improvement.
 
-### 2.5 Reproducibility note on XGBoost early stopping (v1)
-- Verbose early stopping printed best iteration [86]; xgb.attributes(bst_cv)
-  $best_iteration returned 65; scoring used iteration_range c(1, 65).
-- Model family selection was frozen before opening test; v1 results recorded as
-  produced. Verify attribute/iteration indexing in the installed xgboost version
-  for future reruns.
+## Reading the scores
 
-## 3. Model v2 (attempted extension; rejected)
+The [scoring function](../src/03_fit.R) compares each policy's paid loss with its predicted loss over the actual exposure. For paid loss `y` and predicted loss `m`, it sums `4 × (y / √m − 2√y + √m)` over policies and divides by total exposure. The CSV field `weighted_deviance` refers to this calculation on policy totals. Applying exposure weights to annualized rates would give a different statistic at power 1.5.
 
-### 3.1 Design
-- Added VehAgeBand, DrivAgeBand, Region, log1p(Density) to both GLM and XGBoost
-  predictors.
-- XGBoost grid: max_depth {3,5} x nrounds {100,300}, selected on validation only.
+The calibration ratio divides total paid loss by total predicted loss. For the [double-lift comparison](../reports/double_lift_v1.csv), policies are ranked by XGBoost divided by GLM, then grouped by cumulative exposure. Group 10 represents the highest prediction ratios, which need not be the highest absolute risks.
 
-### 3.2 Validation grid (XGBoost)
-- depth 3, 100 rounds: obs/pred 1.0913, dev 132.1761
-- depth 5, 100 rounds: 1.1814, 137.7111
-- depth 3, 300 rounds: 1.1447, 137.1818
-- depth 5, 300 rounds: 1.2899, 146.0051
-Selected: depth 3, 100 rounds.
+## Why the GLM remains the benchmark
 
-### 3.3 Scores
-Validation:
-- baseline_v2: 0.8631, dev 131.3476
-- glm_v2: 0.8714, dev 132.4953
-- xgboost_v2: 1.0913, dev 132.1761
-Test (opened after freezing selection):
-- baseline_v2: 0.7803, dev 117.1614
-- glm_v2: 0.7975, dev 108.3285
-- xgboost_v2: 0.9897, dev 110.6587
+The GLM reduced validation deviance from 131.35 to 126.12. XGBoost reduced it a further 0.17, to 125.94. Its validation observed-to-predicted ratio of 0.976 was substantially closer to one than the GLM's 0.868. The GLM makes it possible to trace a change in expected cost separately to claim frequency and severity. I retained that benchmark while keeping the better-calibrated challenger for further testing.
 
-### 3.4 Rejection reason
-- On validation both v2 models were worse than the constant baseline (131.35) and
-  clearly worse than v1 (125.94 / 126.12).
-- Adding Region/DrivAgeBand/VehAgeBand created sparse cells in the Gamma severity
-  GLM; XGBoost overfit quickly with more depth/rounds (obs/pred > 1 on validation).
-- Although glm_v2 happened to score better on test, test results cannot be used to
-  select the model after validation failed. Selecting it would be test-set leakage.
-- v2 outputs archived as an honest negative result; v1 remains selected.
+The original run reported a best iteration of 86 in the console and 65 in the model attribute. The saved predictions used `iteration_range = c(1, 65)`. The reason for the discrepancy is unresolved. A repeat fit should record the round count and compare predictions before interpreting a difference this small.
 
-## 4. Final recommendation and limitations
-- Use the v1 frequency-severity GLM as the pricing baseline for this study.
-- The Tweedie XGBoost challenger did not demonstrate a material, stable
-  improvement on validation and showed unstable calibration in sparse extremes.
-- Further validation required before production: time-based split, larger sample,
-  regularized/constrained challenger, segment-level review.
-- Power BI comparison is labeled "model difference" (test split), not a filed or
-  approved rate change.
-- Random split does not establish future stability.
+## Additional predictors
+
+The second specification replaced numeric vehicle age with bands and added driver age bands, region and log-transformed population density. The best of [four tree configurations](../reports/xgb_grid_validation_v2.csv) used depth three and 100 rounds. Both extended models scored worse on validation than the constant benchmark.
+
+The extended GLM's test deviance of 108.33 was the lowest recorded. Choosing it on that basis would reuse the test set for selection. The original decision stands. A later policy period would provide a fresh comparison.
+
+In the saved vehicle-age tables, the label `20+` covers vehicles **older than 20** because the preceding band includes age 20. The [age chart](../reports/vehicle_age.png) displays this group as 21+.

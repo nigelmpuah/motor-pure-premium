@@ -19,9 +19,8 @@ __pycache__/
 *.log
 ~$*
 .DS_Store
-DOSSIER.md
-DOSSIER.html
-DOSSIER.pdf
 
 *.rds
 model/
+
+/review/

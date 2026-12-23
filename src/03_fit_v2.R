@@ -84,7 +84,7 @@ score <- function(d, pred_per_unit, label) {
   data.frame(model = label, obs_pred_ratio = ratio, weighted_deviance = dev)
 }
 
-## Select XGBoost depth/rounds on validation only (dossier: 3 or 5; 100 or 300)
+# Rank depth and boosting rounds by validation deviance.
 grid <- expand.grid(max_depth = c(3, 5), nrounds = c(100, 300))
 grid_res <- list()
 for (i in seq_len(nrow(grid))) {
@@ -140,7 +140,7 @@ val_scores <- rbind(
 print(val_scores)
 cat("\nModel choice frozen before opening test results.\n\n")
 
-## Test scores (open once)
+# Holdout scores for the selected settings
 pred_te_glm2 <- predict_glm2(te)
 pred_te_xgb2 <- predict(bst, dtest)
 test_scores <- rbind(
@@ -155,7 +155,7 @@ scores_v2 <- rbind(cbind(split = "valid", val_scores),
 scores_v2$version <- "v2"
 fwrite(scores_v2, "reports/model_scores_v2.csv")
 
-## Combine v1 and v2 for a clean comparison table
+# Preserve the original comparison alongside the extended specification.
 v1 <- fread("reports/model_scores_v1.csv")
 v1[, version := "v1"]
 scores_v2_dt <- as.data.table(scores_v2)

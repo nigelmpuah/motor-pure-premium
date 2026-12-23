@@ -96,7 +96,7 @@ policy = policy.merge(split, on="IDpol", how="left")
 policy.to_csv(PROC / "policy.csv", index=False)
 print("split sizes:", split["split"].value_counts().to_dict())
 
-# milestone 1: table by vehicle age
+# Aggregate before dividing so short policies receive their actual exposure weight.
 by_age = (policy.groupby("VehAge", as_index=False)
           .agg(policies=("IDpol", "count"),
                exposure=("Exposure", "sum"),
